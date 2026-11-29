@@ -13,7 +13,7 @@ pdftools comprimir libro.pdf                      # sin pérdida; --verificar co
 pdftools comprimir libro.pdf --perdida            # baja resolución: --ppp-bn 300 --ppp-color 200
 pdftools fondo     libro.pdf                      # PDF en capas: fondo a 100 ppp (--ppp)
 pdftools fondo     libro.pdf --quitar             # PDF en capas: eliminar el fondo
-pdftools escaneo   libro.pdf                      # solo imágenes: tamaño + grises (color "auto")
+pdftools escaneo   libro.pdf                      # solo imágenes: grises (color y tamaño automáticos)
 pdftools escaneo   libro.pdf --modo bn            # solo imágenes: blanco y negro (--umbral)
 ```
 
@@ -22,6 +22,8 @@ pdftools escaneo   libro.pdf --modo bn            # solo imágenes: blanco y neg
 - Ayuda completa: `pdftools -h` y `pdftools <comando> -h`.
 - Desde la propia carpeta del programa: en **PowerShell** escribe `.\pdftools ...`; en **cmd**, `pdftools ...`.
   El PDF puede estar en cualquier otra carpeta: `.\pdftools comprimir "C:\Libros\libro.pdf"`.
+- `escaneo` solo corrige el tamaño de página cuando está mal declarado (página que mide lo mismo que
+  la imagen a 72 ppp); para forzar un tamaño, `--ppp-real 300` (o la resolución real del escaneo).
 - Orden recomendado: `extraer` / `cortar` → `escaneo` o `fondo` → `ocr` → `comprimir`.
 
 ## Obtener el ejecutable (compilado por GitHub)

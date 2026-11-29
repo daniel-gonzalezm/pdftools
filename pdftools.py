@@ -558,7 +558,10 @@ def tiene_color(im, umbral=0.001):
     return sum(1 for t in zip(H, S, V) if es_color(*t)) / n > umbral
 
 
-def escaneo(entrada, salida, modo="gris", ppp_real=300, color="auto", umbral=None, razon=40):
+def escaneo(entrada, salida, modo="gris", ppp_real=None, color="auto", umbral=None, razon=40):
+    """ppp_real=None (automático): solo se corrige el tamaño de las páginas que miden lo
+    mismo que su imagen a 72 ppp (señal de un tamaño mal declarado), suponiendo 300 ppp.
+    Con un número, se fuerza ese valor en todas las páginas."""
     pdf = pikepdf.open(entrada)
     n = len(pdf.pages)
     if color == "auto":
@@ -567,35 +570,47 @@ def escaneo(entrada, salida, modo="gris", ppp_real=300, color="auto", umbral=Non
         forzar_color = set()
     else:
         forzar_color = set(rangos(color, n))
-    en_color, omitidas, medidas = [], [], None
+    en_color, omitidas, medidas, corregidas = [], [], None, 0
     for i, page in enumerate(tqdm(pdf.pages, desc=f"Procesando ({modo})", unit="pág")):
         obj = _imagen_unica(page)
         if obj is None:
             omitidas.append(i + 1)
             continue
         W, H = int(obj.Width), int(obj.Height)
-        w, h = W * 72 / ppp_real, H * 72 / ppp_real
+        x0, y0, x1, y1 = [float(v) for v in page.mediabox]
+        ppp_actual = W / ((x1 - x0) / 72) if x1 > x0 else 72
+        if ppp_real is None and ppp_actual > 100:
+            # el tamaño declarado ya es razonable: se conserva
+            w, h, ox, oy = x1 - x0, y1 - y0, x0, y0
+        else:
+            ppp = ppp_real or 300
+            w, h, ox, oy = W * 72 / ppp, H * 72 / ppp, 0, 0
+            corregidas += 1
         medidas = medidas or (w * 2.54 / 72, h * 2.54 / 72)
         nueva = obj
         if modo != "tamano":
             im = PdfImage(obj).as_pil_image()
             conservar = (tiene_color(im) if forzar_color is None else i in forzar_color) \
                 and im.mode not in ("1", "L")
+            original = len(obj.read_raw_bytes())
             if conservar:
                 en_color.append(i + 1)          # se deja la imagen original
-            elif modo == "gris":
+            elif modo == "gris" and im.mode not in ("1", "L"):   # ya en gris o B/N: no se toca
                 g = im.convert("L")
-                nueva = nueva_imagen(pdf, g, codificar_jpx(g, razon), Name.JPXDecode)
+                datos = codificar_jpx(g, razon)
+                if len(datos) < original:
+                    nueva = nueva_imagen(pdf, g, datos, Name.JPXDecode)
             elif modo == "bn":
                 b = binarizar(im, umbral)
                 datos, filtro = codificar_bn(b)
-                nueva = nueva_imagen(pdf, b, datos, filtro)
-        page.obj.MediaBox = pikepdf.Array([0, 0, w, h])
+                if im.mode != "1" or len(datos) < original:
+                    nueva = nueva_imagen(pdf, b, datos, filtro)
+        page.obj.MediaBox = pikepdf.Array([ox, oy, ox + w, oy + h])
         for k in ("/CropBox", "/TrimBox", "/BleedBox", "/ArtBox"):
             if k in page.obj:
                 del page.obj[k]
         page.obj.Resources = pikepdf.Dictionary(XObject=pikepdf.Dictionary(Im0=nueva))
-        page.obj.Contents = pdf.make_stream(b"q %.4f 0 0 %.4f 0 0 cm /Im0 Do Q" % (w, h))
+        page.obj.Contents = pdf.make_stream(b"q %.4f 0 0 %.4f %.4f %.4f cm /Im0 Do Q" % (w, h, ox, oy))
     if len(omitidas) == n:
         print("Ninguna página es una imagen sola sin texto: no se generó ningún archivo.")
         return
@@ -605,9 +620,11 @@ def escaneo(entrada, salida, modo="gris", ppp_real=300, color="auto", umbral=Non
         print("Páginas conservadas en color:", en_color if en_color else "ninguna")
     if omitidas:
         print(f"Páginas omitidas (no son una sola imagen o ya tienen texto): {omitidas}")
-    if medidas:
-        print(f"Tamaño de página corregido suponiendo {ppp_real} ppp "
+    if corregidas:
+        print(f"Tamaño de página corregido en {corregidas} páginas, suponiendo {ppp_real or 300} ppp "
               f"(primera página: {medidas[0]:.1f} x {medidas[1]:.1f} cm)")
+    elif medidas:
+        print(f"Tamaño de página conservado (primera página: {medidas[0]:.1f} x {medidas[1]:.1f} cm)")
     informar(entrada, salida)
 
 
@@ -666,8 +683,9 @@ def main():
     comun(p, "escaneo")
     p.add_argument("--modo", choices=["gris", "bn", "tamano"], default="gris",
                    help="gris (por defecto), bn = blanco y negro, tamano = solo corregir tamaño")
-    p.add_argument("--ppp-real", type=int, default=300,
-                   help="resolución supuesta del escaneo, para el tamaño de página (por defecto 300)")
+    p.add_argument("--ppp-real", type=int, default=None,
+                   help="resolución del escaneo, para fijar el tamaño de página. Por defecto es "
+                        "automático: solo corrige páginas con tamaño mal declarado (suponiendo 300)")
     p.add_argument("--color", default="auto",
                    help='páginas que se conservan en color: "auto" (por defecto), "ninguna" o p. ej. "1, 5-6"')
     p.add_argument("--umbral", type=int, default=None,

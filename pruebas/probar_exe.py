@@ -52,6 +52,13 @@ comprobar("[1]" in s, "escaneo: detecta color solo en la página 1")
 d = pymupdf.open("color_escaneo.pdf")
 comprobar(abs(d[0].rect.width - 1700 * 72 / 300) < 1, "escaneo: tamaño de página corregido")
 
+correr("escaneo", "bn.pdf", "-o", "bn_escaneo.pdf")
+a, b = pymupdf.open("bn.pdf")[0].rect, pymupdf.open("bn_escaneo.pdf")[0].rect
+comprobar(abs(a.width - b.width) < 1 and abs(a.height - b.height) < 1,
+          "escaneo: conserva el tamaño si ya era correcto")
+comprobar(os.path.getsize("bn_escaneo.pdf") <= os.path.getsize("bn.pdf") * 1.05,
+          "escaneo: no agranda un PDF que ya está en blanco y negro")
+
 correr("escaneo", "color.pdf", "--modo", "bn", "--color", "ninguna", "-o", "color_bn.pdf")
 comprobar(os.path.isfile("color_bn.pdf"), "escaneo --modo bn: archivo creado")
 
