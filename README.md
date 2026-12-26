@@ -15,6 +15,8 @@ pdftools fondo     libro.pdf                      # PDF en capas: fondo a 100 pp
 pdftools fondo     libro.pdf --quitar             # PDF en capas: eliminar el fondo
 pdftools escaneo   libro.pdf                      # solo imágenes: grises (color y tamaño automáticos)
 pdftools escaneo   libro.pdf --modo bn            # solo imágenes: blanco y negro (--umbral)
+pdftools escaneo   libro.pdf --conservar-texto    # imágenes que ya tienen OCR: gris (o --modo bn),
+                                                  # sin tocar el texto ni el tamaño de página
 ```
 
 - Si no se indica `-o salida.pdf`, el resultado se guarda como `<nombre>_<comando>.pdf`.

@@ -62,6 +62,20 @@ comprobar(os.path.getsize("bn_escaneo.pdf") <= os.path.getsize("bn.pdf") * 1.05,
 correr("escaneo", "color.pdf", "--modo", "bn", "--color", "ninguna", "-o", "color_bn.pdf")
 comprobar(os.path.isfile("color_bn.pdf"), "escaneo --modo bn: archivo creado")
 
+correr("escaneo", "color_texto.pdf", "-o", "no_debe_existir.pdf")
+comprobar(not os.path.isfile("no_debe_existir.pdf"), "escaneo: sin --conservar-texto no toca páginas con texto")
+correr("escaneo", "color_texto.pdf", "--conservar-texto")
+if os.path.isfile("color_texto_escaneo.pdf"):
+    a, b = pymupdf.open("color_texto.pdf"), pymupdf.open("color_texto_escaneo.pdf")
+    comprobar(all(a[i].get_text() == b[i].get_text() for i in range(len(a))),
+              "escaneo --conservar-texto: texto intacto")
+    comprobar(all(a[i].rect == b[i].rect for i in range(len(a))),
+              "escaneo --conservar-texto: tamaño de página intacto")
+    comprobar(os.path.getsize("color_texto_escaneo.pdf") < os.path.getsize("color_texto.pdf"),
+              "escaneo --conservar-texto: archivo más liviano")
+else:
+    comprobar(False, "escaneo --conservar-texto: archivo creado")
+
 s = correr("fondo", "bn.pdf", "-o", "no_debe_existir.pdf")
 comprobar(not os.path.isfile("no_debe_existir.pdf"), "fondo: no crea archivo en PDF sin capas")
 

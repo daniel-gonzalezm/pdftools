@@ -558,18 +558,104 @@ def tiene_color(im, umbral=0.001):
     return sum(1 for t in zip(H, S, V) if es_color(*t)) / n > umbral
 
 
-def escaneo(entrada, salida, modo="gris", ppp_real=None, color="auto", umbral=None, razon=40):
+def _convertir(im, original, modo, umbral, razon):
+    """Convierte una imagen a gris o a B/N. Devuelve (imagen, datos, filtro), o None si
+    no conviene (ya estaba en gris o B/N, o el resultado no queda más liviano)."""
+    if modo == "gris":
+        if im.mode in ("1", "L"):
+            return None
+        g = im.convert("L")
+        datos = codificar_jpx(g, razon)
+        return (g, datos, Name.JPXDecode) if len(datos) < original else None
+    if modo == "bn":
+        b = binarizar(im, umbral)
+        datos, filtro = codificar_bn(b)
+        return (b, datos, filtro) if (im.mode != "1" or len(datos) < original) else None
+    return None
+
+
+def _escaneo_conservando_texto(entrada, salida, modo, forzar_color, umbral, razon):
+    """Convierte en su lugar las imágenes grandes de cada página (las que cubren al menos
+    la mitad de la página), sin tocar el texto (OCR), el contenido ni el tamaño de página.
+    Sirve también cuando la imagen está dentro de un Form XObject."""
+    pdf = pikepdf.open(entrada)
+    doc = pymupdf.open(entrada)
+    n = len(pdf.pages)
+    en_color, sin_imagen, hechas = [], [], set()
+    convertidas = 0
+    for i, page in enumerate(tqdm(doc, desc=f"Procesando ({modo}, conservando texto)", unit="pág")):
+        area = page.rect.width * page.rect.height
+        grandes = []
+        for info in page.get_image_info(xrefs=True):
+            b = pymupdf.Rect(info["bbox"]) & page.rect
+            if info["xref"] and area and b.width * b.height >= 0.5 * area:
+                grandes.append(info["xref"])
+        if not grandes:
+            sin_imagen.append(i + 1)
+            continue
+        for xref in grandes:
+            if xref in hechas:
+                continue
+            hechas.add(xref)
+            obj = pdf.get_object(xref, 0)
+            if obj.get("/ImageMask", False) or "/SMask" in obj or "/Mask" in obj:
+                continue
+            try:
+                im = PdfImage(obj).as_pil_image()
+            except Exception:
+                continue
+            conservar = (tiene_color(im) if forzar_color is None else i in forzar_color) \
+                and im.mode not in ("1", "L")
+            if conservar:
+                if i + 1 not in en_color:
+                    en_color.append(i + 1)
+                continue
+            r = _convertir(im, len(obj.read_raw_bytes()), modo, umbral, razon)
+            if r is None:
+                continue
+            nueva, datos, filtro = r
+            obj.write(datos, filter=filtro)
+            for k in ("/DecodeParms", "/Decode", "/Intent"):
+                if k in obj:
+                    del obj[k]
+            obj.ColorSpace = Name.DeviceGray
+            obj.BitsPerComponent = 1 if nueva.mode == "1" else 8
+            convertidas += 1
+    doc.close()
+    if convertidas == 0:
+        print("No hubo imágenes que convertir: no se generó ningún archivo.")
+        return
+    pdf.remove_unreferenced_resources()
+    pdf.save(salida, object_stream_mode=pikepdf.ObjectStreamMode.generate)
+    print(f"Imágenes convertidas: {convertidas}. Texto, contenido y tamaño de página sin cambios.")
+    print("Páginas conservadas en color:", en_color if en_color else "ninguna")
+    if sin_imagen:
+        print(f"Páginas sin una imagen grande (no se tocaron): {sin_imagen}")
+    informar(entrada, salida)
+
+
+def escaneo(entrada, salida, modo="gris", ppp_real=None, color="auto", umbral=None, razon=40,
+            conservar_texto=False):
     """ppp_real=None (automático): solo se corrige el tamaño de las páginas que miden lo
     mismo que su imagen a 72 ppp (señal de un tamaño mal declarado), suponiendo 300 ppp.
-    Con un número, se fuerza ese valor en todas las páginas."""
-    pdf = pikepdf.open(entrada)
-    n = len(pdf.pages)
+    Con un número, se fuerza ese valor en todas las páginas.
+    conservar_texto=True: procesa también páginas con texto (p. ej. un OCR existente),
+    convirtiendo solo sus imágenes y dejando todo lo demás igual."""
+    with pikepdf.open(entrada) as tmp:
+        n = len(tmp.pages)
     if color == "auto":
         forzar_color = None
     elif color in ("", "ninguna"):
         forzar_color = set()
     else:
         forzar_color = set(rangos(color, n))
+    if conservar_texto:
+        if modo == "tamano":
+            raise SystemExit("--conservar-texto no cambia el tamaño de página: úsalo con --modo gris o bn.")
+        if ppp_real is not None:
+            print("Nota: con --conservar-texto se conserva el tamaño de página; se ignora --ppp-real.")
+        return _escaneo_conservando_texto(entrada, salida, modo, forzar_color, umbral, razon)
+    pdf = pikepdf.open(entrada)
     en_color, omitidas, medidas, corregidas = [], [], None, 0
     for i, page in enumerate(tqdm(pdf.pages, desc=f"Procesando ({modo})", unit="pág")):
         obj = _imagen_unica(page)
@@ -592,19 +678,12 @@ def escaneo(entrada, salida, modo="gris", ppp_real=None, color="auto", umbral=No
             im = PdfImage(obj).as_pil_image()
             conservar = (tiene_color(im) if forzar_color is None else i in forzar_color) \
                 and im.mode not in ("1", "L")
-            original = len(obj.read_raw_bytes())
             if conservar:
                 en_color.append(i + 1)          # se deja la imagen original
-            elif modo == "gris" and im.mode not in ("1", "L"):   # ya en gris o B/N: no se toca
-                g = im.convert("L")
-                datos = codificar_jpx(g, razon)
-                if len(datos) < original:
-                    nueva = nueva_imagen(pdf, g, datos, Name.JPXDecode)
-            elif modo == "bn":
-                b = binarizar(im, umbral)
-                datos, filtro = codificar_bn(b)
-                if im.mode != "1" or len(datos) < original:
-                    nueva = nueva_imagen(pdf, b, datos, filtro)
+            else:
+                r = _convertir(im, len(obj.read_raw_bytes()), modo, umbral, razon)
+                if r is not None:
+                    nueva = nueva_imagen(pdf, *r)
         page.obj.MediaBox = pikepdf.Array([ox, oy, ox + w, oy + h])
         for k in ("/CropBox", "/TrimBox", "/BleedBox", "/ArtBox"):
             if k in page.obj:
@@ -613,6 +692,7 @@ def escaneo(entrada, salida, modo="gris", ppp_real=None, color="auto", umbral=No
         page.obj.Contents = pdf.make_stream(b"q %.4f 0 0 %.4f %.4f %.4f cm /Im0 Do Q" % (w, h, ox, oy))
     if len(omitidas) == n:
         print("Ninguna página es una imagen sola sin texto: no se generó ningún archivo.")
+        print("Si las páginas ya tienen OCR, usa --conservar-texto para convertir solo las imágenes.")
         return
     pdf.remove_unreferenced_resources()
     pdf.save(salida, object_stream_mode=pikepdf.ObjectStreamMode.generate)
@@ -620,6 +700,7 @@ def escaneo(entrada, salida, modo="gris", ppp_real=None, color="auto", umbral=No
         print("Páginas conservadas en color:", en_color if en_color else "ninguna")
     if omitidas:
         print(f"Páginas omitidas (no son una sola imagen o ya tienen texto): {omitidas}")
+        print("Para procesarlas conservando su texto, usa --conservar-texto.")
     if corregidas:
         print(f"Tamaño de página corregido en {corregidas} páginas, suponiendo {ppp_real or 300} ppp "
               f"(primera página: {medidas[0]:.1f} x {medidas[1]:.1f} cm)")
@@ -688,6 +769,9 @@ def main():
                         "automático: solo corrige páginas con tamaño mal declarado (suponiendo 300)")
     p.add_argument("--color", default="auto",
                    help='páginas que se conservan en color: "auto" (por defecto), "ninguna" o p. ej. "1, 5-6"')
+    p.add_argument("--conservar-texto", action="store_true",
+                   help="procesar también páginas que ya tienen texto (OCR): solo se convierten "
+                        "sus imágenes; el texto y el tamaño de página quedan igual")
     p.add_argument("--umbral", type=int, default=None,
                    help="modo bn: umbral 0-255 (por defecto automático; más bajo = letras más finas)")
 
@@ -719,7 +803,8 @@ def main():
     elif a.comando == "fondo":
         fondo(a.entrada, salida, a.ppp, a.quitar)
     elif a.comando == "escaneo":
-        escaneo(a.entrada, salida, a.modo, a.ppp_real, a.color, a.umbral)
+        escaneo(a.entrada, salida, a.modo, a.ppp_real, a.color, a.umbral,
+                conservar_texto=a.conservar_texto)
 
 
 if __name__ == "__main__":
